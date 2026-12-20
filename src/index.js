@@ -30,16 +30,26 @@ export class CoopRoom {
       return new Response("Expected WebSocket upgrade", { status: 426 });
     }
     const existing = this.ctx.getWebSockets();
-    if (existing.length >= 2) {
+    const role = new URL(request.url).searchParams.get("role") || (existing.length === 0 ? "host" : "client");
+    // Evict stale socket with the same role so reconnecting players aren't blocked by 403.
+    for (const old of existing) {
+      const tags = this.ctx.getTags(old) || [];
+      if (tags.includes(role)) {
+        try { old.close(4000, "replaced"); } catch {}
+      }
+    }
+    const active = this.ctx.getWebSockets().filter((ws) => {
+      try { return ws.readyState === 1; } catch { return false; }
+    });
+    if (active.length >= 2) {
       return new Response("Room is full (2/2)", { status: 403 });
     }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    const role = new URL(request.url).searchParams.get("role") || (existing.length === 0 ? "host" : "client");
     this.ctx.acceptWebSocket(server, [role]);
 
     const sockets = this.ctx.getWebSockets();
-    if (sockets.length === 2) {
+    if (sockets.length >= 2) {
       for (const ws of sockets) {
         try { ws.send(JSON.stringify({ t: "peer_joined" })); } catch {}
       }
@@ -48,6 +58,10 @@ export class CoopRoom {
   }
 
   async webSocketMessage(ws, message) {
+    if (typeof message === "string" && message.includes('"t":"ping"')) {
+      try { ws.send(JSON.stringify({ t: "pong" })); } catch {}
+      return;
+    }
     const sockets = this.ctx.getWebSockets();
     for (const peer of sockets) {
       if (peer !== ws) {
